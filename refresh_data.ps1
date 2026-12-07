@@ -55,22 +55,57 @@ foreach ($name in @("C2C - CTS.xlsx", "C2C - OTS.xlsx")) {
     }
 }
 
-# Stage and only commit if something actually changed.
+# Stage and commit only if the data actually changed.
 git add data/ | Out-Null
 $status = git status --porcelain data/
-if (-not $status) {
+if ($status) {
     Write-Host ""
-    Write-Host "No changes since last push. Cloud app already has the latest." -ForegroundColor Yellow
+    Write-Host "Changes to commit:" -ForegroundColor Cyan
+    $status | ForEach-Object { Write-Host "  $_" }
+    $stamp = Get-Date -Format "yyyy-MM-dd HH:mm"
+    git commit -m "Refresh data $stamp" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "git commit FAILED (exit $LASTEXITCODE). Nothing pushed." -ForegroundColor Red
+        exit 1
+    }
+} else {
+    Write-Host ""
+    Write-Host "No new data changes." -ForegroundColor Yellow
+}
+
+# Integrate anything that landed on the remote first (e.g. a file added through
+# the GitHub/Streamlit web UI) BEFORE pushing, so the push is a clean
+# fast-forward. Without this, one divergent commit on the remote makes every
+# push fail; because the old script ignored that failure, refresh commits piled
+# up locally and the Cloud app silently went stale. --autostash protects any
+# stray local edits during the rebase.
+Write-Host "Syncing with GitHub (pull --rebase)..." -ForegroundColor Cyan
+git pull --rebase --autostash origin main
+if ($LASTEXITCODE -ne 0) {
+    git rebase --abort 2>$null
+    Write-Host "Could not rebase onto origin/main (likely a merge conflict). Your" -ForegroundColor Red
+    Write-Host "commits are saved locally but NOT pushed. Resolve it by hand, then run:" -ForegroundColor Red
+    Write-Host "  git push origin main" -ForegroundColor Red
+    exit 1
+}
+
+# Push only if we are actually ahead of the remote (covers commits from this run
+# AND any that failed to push on earlier runs).
+$ahead = git rev-list --count origin/main..HEAD
+if ([int]$ahead -eq 0) {
+    Write-Host ""
+    Write-Host "Already up to date with GitHub. Cloud app has the latest." -ForegroundColor Yellow
     exit 0
 }
 
-Write-Host ""
-Write-Host "Changes to push:" -ForegroundColor Cyan
-$status | ForEach-Object { Write-Host "  $_" }
+Write-Host "Pushing $ahead commit(s) to GitHub..." -ForegroundColor Cyan
+git push origin main
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "git push FAILED (exit $LASTEXITCODE). Your commit(s) are saved locally" -ForegroundColor Red
+    Write-Host "but are NOT on GitHub, so Streamlit Cloud will NOT see them. Fix the" -ForegroundColor Red
+    Write-Host "push (check network / credentials) and re-run this script." -ForegroundColor Red
+    exit 1
+}
 
-$stamp = Get-Date -Format "yyyy-MM-dd HH:mm"
-git commit -m "Refresh data $stamp" | Out-Null
-git push
-
 Write-Host ""
-Write-Host "Pushed. Streamlit Cloud will auto-redeploy in ~30 seconds." -ForegroundColor Green
+Write-Host "Pushed $ahead commit(s). Streamlit Cloud will auto-redeploy in ~30 seconds." -ForegroundColor Green

@@ -113,8 +113,13 @@ def _name_key(name: Any) -> str | None:
     """
     if name is None:
         return None
+    try:
+        if pd.isna(name):
+            return None
+    except (TypeError, ValueError):
+        pass
     s = str(name).strip()
-    if not s or s.lower() == "nan":
+    if not s or s.lower() in ("nan", "none", "<na>"):
         return None
     if "," in s:
         last, _, rest = s.partition(",")
@@ -385,6 +390,39 @@ def reconcile(
     # row reconciles like any id-matched person.
     merged["name_link"] = ""
     merged = _link_residuals_by_name(merged)
+
+    # Safety check: flag id-matched rows whose Bullhorn and payroll names are a
+    # different PERSON (different first AND last name). Because isolved payroll
+    # numbers can collide with an unrelated Bullhorn Candidate ID, an id match can
+    # silently pair the wrong people. Requiring both names to differ tolerates
+    # maiden-name / nickname variations. Surfaced as a note + a warning; never
+    # auto-reclassified, so the dollars are unchanged for the reviewer to judge.
+    if "pay_name" in merged.columns:
+        n_name_mismatch = 0
+        for idx, r in merged.iterrows():
+            if not (bool(r["_in_ats"]) and bool(r["_in_pay"])):
+                continue
+            if bool(r.get("is_corp_corp")) or bool(r.get("_has_c2c")):
+                continue  # paid via C2C, not payroll -> no payroll name to compare
+            if str(r.get("name_link") or "").strip():
+                continue  # name-linked rows already matched correctly
+            bk, pk = _name_key(r.get("name")), _name_key(r.get("pay_name"))
+            if not bk or not pk or bk == pk:
+                continue
+            (bl, bf), (pl, pf) = bk.split("|"), pk.split("|")
+            if bl != pl and bf != pf:
+                merged.at[idx, "name_link"] = (
+                    f"⚠ Name mismatch on ID {r['id']}: Bullhorn "
+                    f"'{r.get('name')}' vs payroll '{r.get('pay_name')}' — verify "
+                    "this is the same person (possible payroll#/Bullhorn ID collision)."
+                )
+                n_name_mismatch += 1
+        if n_name_mismatch:
+            warnings.append(
+                f"{n_name_mismatch} person(s) matched by ID but the Bullhorn and "
+                "payroll names are different people — likely a payroll#/Bullhorn "
+                "ID collision. See the flagged row(s)."
+            )
 
     # Per diem / expense = everything paid beyond labor (wages + 1099).
     merged["pay_nonwage"] = (merged["pay_te"] - merged["pay_wages"]) if has_split else 0.0

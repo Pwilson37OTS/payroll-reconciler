@@ -238,6 +238,46 @@ def test_ambiguous_name_is_not_linked():
     assert (d["category"] == config.CAT_PAID_NOT_BILLED).sum() == 1
 
 
+def test_flags_id_match_with_different_people():
+    """An isolved payroll # that collides with an unrelated Bullhorn Candidate ID
+    produces an id match between different people — flag it, don't trust it."""
+    from reconciler import load_ats, load_paycheck, reconcile
+
+    ats = load_ats(_to_xlsx(pd.DataFrame(
+        [("W2 Hourly", 214943, "Espinozas, J", "C", 40, 5000, dt.datetime(2026, 8, 23))],
+        columns=["Employee Type", "Candidate ID", "Candidate Name",
+                 "Client Company Name", "Total Hours Paid", "Total Wages Paid",
+                 "Billing Period End Date"])))
+    pay = load_paycheck(_to_xlsx(pd.DataFrame(
+        [("214943", "Bohorquez, David", "8/28/2026", 5000.0, 5000.0)],
+        columns=["Employee Number", "Employee Name", "Pay Date", "Gross Wages",
+                 "Total Earnings"])))
+    res = reconcile(ats, pay, period=(2026, 8))
+    row = res.detail[res.detail["id"] == "214943"].iloc[0]
+    assert "mismatch" in str(row["name_link"]).lower()
+    assert any("collision" in w.lower() for w in res.warnings)
+
+
+def test_id_match_with_maiden_name_is_not_flagged():
+    """Same person, same first name, different last (maiden/married) is NOT a
+    collision — don't flag it."""
+    from reconciler import load_ats, load_paycheck, reconcile
+
+    ats = load_ats(_to_xlsx(pd.DataFrame(
+        [("W2 Hourly", 500, "Jones, Jane", "C", 40, 5000, dt.datetime(2026, 8, 23))],
+        columns=["Employee Type", "Candidate ID", "Candidate Name",
+                 "Client Company Name", "Total Hours Paid", "Total Wages Paid",
+                 "Billing Period End Date"])))
+    pay = load_paycheck(_to_xlsx(pd.DataFrame(
+        [("500", "Smith, Jane", "8/28/2026", 5000.0, 5000.0)],
+        columns=["Employee Number", "Employee Name", "Pay Date", "Gross Wages",
+                 "Total Earnings"])))
+    res = reconcile(ats, pay, period=(2026, 8))
+    row = res.detail[res.detail["id"] == "500"].iloc[0]
+    assert not str(row["name_link"]).strip()
+    assert not any("collision" in w.lower() for w in res.warnings)
+
+
 def test_accounting_negative_parsing():
     from reconciler.normalize import _to_amount
 

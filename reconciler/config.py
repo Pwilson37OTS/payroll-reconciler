@@ -117,6 +117,12 @@ PAYCHECK_FIELD_CANDIDATES = {
     "expense_reimbur": ["Expense Reimbur Dollars", "Expense Reimbursement Dollars",
                         "Dollars Expense Reimbursement"],
     "cell_phone": ["Cell Phone Dollars", "Dollars Cell Phone"],
+    # Expense Deduct recovers an expense OVERPAID in a prior period (money clawed
+    # back from this check). It reduces the expense actually paid out, so it is
+    # subtracted from Total Earnings to reconcile against the (correct) Bullhorn
+    # charge. Not a wage, so the Gross Wages basis ignores it.
+    "expense_deduct": ["Expense Deduct", "Dollars Expense Deduct",
+                       "Expense Deduction Dollars", "Dollars Expense Deduction"],
     # Legal payroll company — used only to route people who aren't in Bullhorn to
     # an entity (Bullhorn Branch is authoritative for everyone who is).
     "legal_company": ["Legal Company Code"],

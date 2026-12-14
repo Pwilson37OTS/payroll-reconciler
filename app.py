@@ -366,6 +366,27 @@ def _auto_note_explainable(detail, pay_frame, threshold) -> None:
                     detail.at[idx, "review_category"] = cat
 
 
+def _auto_note_expense_deduct(detail) -> None:
+    """Note a person whose check had an expense claw-back (Expense Deduct, a prior
+    expense overpayment recovered). It is already netted out of the paid amount, so
+    the row typically now squares; the note records why, and tags it 'Expense'."""
+    if "expense_deduct" not in detail.columns:
+        return
+    for idx, r in detail.iterrows():
+        try:
+            ded = float(r["expense_deduct"])
+        except (TypeError, ValueError):
+            continue
+        if abs(ded) < 0.005 or str(detail.at[idx, "note"]).strip():
+            continue
+        detail.at[idx, "note"] = (
+            f"Expense deduction {_money(ded)} recovered (prior expense overpayment) "
+            "— netted out of paid amount"
+        )
+        if "Expense" in REVIEW_CATEGORIES:
+            detail.at[idx, "review_category"] = "Expense"
+
+
 def _auto_note_name_link(detail) -> None:
     """Note rows the engine linked across an id mismatch (isolved payroll number !=
     Bullhorn Candidate ID), so a reviewer can see why a billed and a paid row were
@@ -457,6 +478,7 @@ def _finalize_recon(result, ctx: dict, source_meta: dict) -> None:
     detail["note"] = ""
     detail.loc[detail["category"] == rc.CAT_CORP_CORP, "review_category"] = "Corp-Corp"
     _auto_note_name_link(detail)
+    _auto_note_expense_deduct(detail)
     _auto_note_explainable(detail, source_meta.get("pay_frame"), ctx["threshold"])
     _auto_note_prior_period(detail, ctx)
     recon = {

@@ -84,6 +84,10 @@ def _aggregate_paycheck(pay: pd.DataFrame) -> pd.DataFrame:
     # wages, so a variance can be matched against them consistently.
     for c in [c for c in pay.columns if c.startswith("pt_")]:
         spec[c] = (c, "sum")
+    # Carry the expense claw-back through (already netted out of total_earnings in
+    # normalize) so the app can note why a formerly-variance person now squares.
+    if "expense_deduct" in pay.columns:
+        spec["expense_deduct"] = ("expense_deduct", "sum")
     agg = pay.groupby("employee_number", sort=False).agg(**spec).reset_index()
     return agg.rename(columns={"employee_number": "id"})
 
@@ -479,7 +483,10 @@ def reconcile(
     pt_cols = [c for c in merged.columns if c.startswith("pt_")]
     for c in pt_cols:
         merged[c] = merged[c].fillna(0.0)
-    detail = merged[DETAIL_COLUMNS + pt_cols].copy()
+    extra_cols = [c for c in ("expense_deduct",) if c in merged.columns]
+    for c in extra_cols:
+        merged[c] = merged[c].fillna(0.0)
+    detail = merged[DETAIL_COLUMNS + pt_cols + extra_cols].copy()
     detail = detail.sort_values(
         by=["category", "abs_difference"],
         key=lambda s: s.map(_category_rank) if s.name == "category" else s,

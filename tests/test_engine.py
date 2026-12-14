@@ -303,6 +303,32 @@ def test_pto_variance_kept_on_total_earnings_basis():
     assert abs(r["pt_PTO"] - 2000.0) < 0.01
 
 
+def test_expense_deduct_nets_out_and_squares():
+    """An Expense Deduct (a prior expense overpayment clawed back this check) is
+    netted out of Total Earnings so the paid amount matches the Bullhorn charge.
+    Models Troy Bailes: billed 6337.84, Total Earnings 6832.20, deduct 494.36."""
+    from reconciler import load_ats, load_paycheck, reconcile
+
+    ats = load_ats(_to_xlsx(pd.DataFrame(
+        [("W2 Hourly", 888, "Bailes, Troy", "C", 40, 6337.84, dt.datetime(2026, 11, 29))],
+        columns=["Employee Type", "Candidate ID", "Candidate Name",
+                 "Client Company Name", "Total Hours Paid", "Total Wages Paid",
+                 "Billing Period End Date"])))
+    # Gross 5700 + per diem 965 + expense reimbur 167.20 = 6832.20 Total Earnings;
+    # 494.36 clawed back -> net 6337.84 = the billed charge. No real variance.
+    pay = load_paycheck(_to_xlsx(pd.DataFrame(
+        [("888", "Bailes, Troy", "12/4/2026", 5700.0, 965.0, 167.20, 494.36)],
+        columns=["Employee Number", "Employee Name", "Pay Date", "Gross Pay",
+                 "Per Diem Dollars", "Expense Reimbur Dollars", "Expense Deduct"])),
+        compare_amount="Total Earnings")
+    d = reconcile(ats, pay, period=(2026, 11), threshold=1.0).detail
+    r = d[d["id"] == "888"].iloc[0]
+    assert r["category"] == config.CAT_MATCHED
+    assert abs(r["pay_amount"] - 6337.84) < 0.01   # Total Earnings net of the deduct
+    assert abs(r["difference"]) < 0.01
+    assert abs(r["expense_deduct"] - 494.36) < 0.01
+
+
 def test_weekly_delayed_pay_anchor_uses_biweekly_month():
     """An OTS 'Weekly' check maps to its work week (pay - 12) then to that week's
     bi-weekly period's month — so it lines up with the bi-weekly billing side."""

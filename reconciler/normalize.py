@@ -316,6 +316,12 @@ def normalize_paycheck_frame(
     # expense is everything beyond that. The split needs Total + Gross Wages.
     out["wages"] = out["gross_wages"] + out["dollars_1099"]
 
+    # Expense Deduct recovers a prior-period expense overpayment (clawed back from
+    # this check). It lowers the expense actually paid out this period, so it is
+    # netted out of Total Earnings below. It never touches labor wages.
+    ed_present = "expense_deduct" in cols
+    out["expense_deduct"] = raw[cols["expense_deduct"]].map(_to_amount) if ed_present else 0.0
+
     # Total Earnings: use the column if present; otherwise (the register has none)
     # rebuild it as wages + non-wage earnings (per diem / expense / cell phone).
     # The register's taxed per diem is already inside Gross Pay, so it is excluded.
@@ -330,6 +336,11 @@ def normalize_paycheck_frame(
         te_present = True  # a reconstructed Total Earnings is a usable basis
     else:
         out["total_earnings"] = 0.0
+    # Net the clawed-back expense out of Total Earnings so the paid amount matches
+    # the Bullhorn charge (which reflects the corrected expense). Leaves the Gross
+    # Wages basis untouched.
+    if te_present:
+        out["total_earnings"] = out["total_earnings"] - out["expense_deduct"]
     has_wage_split = te_present and gw_present
 
     # Legal payroll company (routing fallback for people not in Bullhorn).

@@ -80,7 +80,10 @@ _SQL = """
 SELECT
     pc."EmployeeType"   AS "Employee Type",
     pc."Candidateid"    AS "Candidate ID",
-    CAST('' AS VARCHAR) AS "Candidate Name",
+    -- Candidate name from Bullhorn ("Last, First"), so billed rows aren't blank and
+    -- the engine can link a billed-only person to a paid-only one when their
+    -- isolved payroll number differs from the Bullhorn Candidate ID (see engine).
+    MAX(COALESCE(c."LastName", '') || ', ' || COALESCE(c."FirstName", '')) AS "Candidate Name",
     CAST('' AS VARCHAR) AS "Client Company Name",
     0                   AS "Total Hours Paid",
     SUM(COALESCE(pmt."NetAmount", pmt."Amount")) AS "Gross Wages Amount",
@@ -90,6 +93,8 @@ JOIN BULLHORN_MIRROR.RAW."PayMaster" pm
     ON pm."ChargeID" = pc."ID"
 JOIN BULLHORN_MIRROR.RAW."PayMasterTransaction" pmt
     ON pmt."PayMasterID" = pm."ID"
+LEFT JOIN BULLHORN_MIRROR.RAW."Candidate" c
+    ON c."ID" = pc."Candidateid"
 WHERE {entity_clause}
   AND pc."EntryTypeid" IN (1, 2)
   AND pc."PeriodEndDate" BETWEEN '{start}' AND '{end}'

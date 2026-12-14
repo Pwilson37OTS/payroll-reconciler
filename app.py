@@ -344,6 +344,8 @@ def _auto_note_explainable(detail, pay_frame, threshold) -> None:
         return
 
     for idx, r in detail[detail["category"] == rc.CAT_VARIANCE].iterrows():
+        if str(detail.at[idx, "note"]):          # don't overwrite an existing note
+            continue
         comps = {
             lbl: float(r[col])
             for lbl, col in explainer_cols.items()
@@ -362,6 +364,18 @@ def _auto_note_explainable(detail, pay_frame, threshold) -> None:
                     next(iter(comps)), next(iter(comps)))
                 if cat in REVIEW_CATEGORIES:
                     detail.at[idx, "review_category"] = cat
+
+
+def _auto_note_name_link(detail) -> None:
+    """Note rows the engine linked across an id mismatch (isolved payroll number !=
+    Bullhorn Candidate ID), so a reviewer can see why a billed and a paid row were
+    joined by name rather than id."""
+    if "name_link" not in detail.columns:
+        return
+    for idx, r in detail.iterrows():
+        link = str(r.get("name_link") or "").strip()
+        if link and not str(detail.at[idx, "note"]).strip():
+            detail.at[idx, "note"] = link
 
 
 def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
@@ -442,6 +456,7 @@ def _finalize_recon(result, ctx: dict, source_meta: dict) -> None:
     detail["review_category"] = "Unreviewed"
     detail["note"] = ""
     detail.loc[detail["category"] == rc.CAT_CORP_CORP, "review_category"] = "Corp-Corp"
+    _auto_note_name_link(detail)
     _auto_note_explainable(detail, source_meta.get("pay_frame"), ctx["threshold"])
     _auto_note_prior_period(detail, ctx)
     recon = {

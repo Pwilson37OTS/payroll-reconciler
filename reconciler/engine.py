@@ -31,6 +31,7 @@ DETAIL_COLUMNS = [
     "category",
     "employee_type",
     "client",
+    "name_link",     # set when a billed/paid pair was linked by name across an id mismatch
 ]
 
 
@@ -102,6 +103,84 @@ def _classify(row: pd.Series, threshold: float) -> str:
     if abs(row.get("difference", 0.0)) >= threshold:
         return config.CAT_VARIANCE
     return config.CAT_MATCHED
+
+
+def _name_key(name: Any) -> str | None:
+    """Normalize a person's name to ``last|first`` for cross-source matching.
+
+    Handles "Last, First Middle" (payroll register) and "Last, First" (Bullhorn),
+    ignoring the middle name/initial. Returns None when there isn't enough to match.
+    """
+    if name is None:
+        return None
+    s = str(name).strip()
+    if not s or s.lower() == "nan":
+        return None
+    if "," in s:
+        last, _, rest = s.partition(",")
+        first = rest.strip().split()[0] if rest.strip() else ""
+    else:
+        parts = s.split()
+        first, last = (parts[0], parts[-1]) if len(parts) >= 2 else ("", parts[0])
+    key = f"{last.strip().lower()}|{first.strip().lower()}"
+    return key if key.strip("|") else None
+
+
+def _link_residuals_by_name(merged: pd.DataFrame) -> pd.DataFrame:
+    """Merge a billed-only row and a paid-only row that share a name but have
+    different ids.
+
+    Some people carry an isolved payroll employee number that differs from their
+    Bullhorn Candidate ID (the two systems use separate numbering and store no
+    crosswalk), so the id join splits them into a 'billed, not paid' row (Bullhorn
+    id) and a 'paid, not billed' row (payroll id). Link them by name — but ONLY
+    when the name is unique among BOTH residual groups. This never overrides a
+    successful id match and never guesses an ambiguous name; anything ambiguous is
+    left split. The billed row absorbs the paid side and is tagged in ``name_link``.
+    """
+    billed_only = merged[
+        merged["_in_ats"] & ~merged["_in_pay"]
+        & (merged["ats_amount"].abs() >= 0.005)
+        & ~merged["is_corp_corp"]
+    ]
+    paid_only = merged[
+        merged["_in_pay"] & ~merged["_in_ats"]
+        & ~merged["is_corp_corp"]
+        & ~merged.get("_has_c2c", False)
+    ]
+    if billed_only.empty or paid_only.empty:
+        return merged
+
+    def keymap(df: pd.DataFrame) -> dict[str, list]:
+        out: dict[str, list] = {}
+        for idx, r in df.iterrows():
+            k = _name_key(r.get("name"))
+            if k:
+                out.setdefault(k, []).append(idx)
+        return out
+
+    bmap, pmap = keymap(billed_only), keymap(paid_only)
+    pay_cols = [c for c in ("pay_amount", "pay_te", "pay_wages") if c in merged.columns]
+    pt_cols = [c for c in merged.columns if c.startswith("pt_")]
+    drop_idx = []
+    for key, bidxs in bmap.items():
+        pidxs = pmap.get(key)
+        if not pidxs or len(bidxs) != 1 or len(pidxs) != 1:
+            continue  # ambiguous (or no match) -> leave split, never guess
+        bi, pi = bidxs[0], pidxs[0]
+        for col in pay_cols + pt_cols:
+            merged.at[bi, col] = float(merged.at[bi, col] or 0.0) + float(merged.at[pi, col] or 0.0)
+        merged.at[bi, "_in_pay"] = True
+        if "pay_name" in merged.columns and not str(merged.at[bi, "name"] or "").strip():
+            merged.at[bi, "name"] = merged.at[pi, "pay_name"]
+        merged.at[bi, "name_link"] = (
+            f"Bullhorn ID {merged.at[bi, 'id']} ↔ payroll # {merged.at[pi, 'id']} "
+            "(same person, linked by name)"
+        )
+        drop_idx.append(pi)
+    if drop_idx:
+        merged = merged.drop(index=drop_idx).reset_index(drop=True)
+    return merged
 
 
 def _filter_period(df: pd.DataFrame, period: tuple[int, int]) -> pd.DataFrame:
@@ -299,6 +378,14 @@ def reconcile(
     amount_source = paycheck.attrs.get("amount_source")
     for c in ("pay_te", "pay_wages"):
         merged[c] = merged[c].fillna(0.0) if c in merged.columns else 0.0
+
+    # Link a billed-only and a paid-only row for the same person when their ids
+    # differ (isolved payroll # != Bullhorn Candidate ID). Done here, after the
+    # pay columns are filled and before differences are computed, so the linked
+    # row reconciles like any id-matched person.
+    merged["name_link"] = ""
+    merged = _link_residuals_by_name(merged)
+
     # Per diem / expense = everything paid beyond labor (wages + 1099).
     merged["pay_nonwage"] = (merged["pay_te"] - merged["pay_wages"]) if has_split else 0.0
 

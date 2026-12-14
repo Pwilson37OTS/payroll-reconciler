@@ -193,6 +193,51 @@ def test_explainer_columns_align_after_blank_id_filter():
     assert d[d["id"] == "111"].iloc[0]["pt_PTO"] == 500.0
 
 
+def test_links_billed_and_paid_by_name_across_id_mismatch():
+    """Same person, different ids (isolved payroll # != Bullhorn Candidate ID):
+    a billed-only row and a paid-only row with the same name are merged by name,
+    so they reconcile instead of splitting into billed-not-paid + paid-not-billed."""
+    from reconciler import load_ats, load_paycheck, reconcile
+
+    ats = load_ats(_to_xlsx(pd.DataFrame(
+        [("W2 Hourly", 71644, "Yeromenko, Lilia", "C", 40, 6800, dt.datetime(2026, 8, 23))],
+        columns=["Employee Type", "Candidate ID", "Candidate Name",
+                 "Client Company Name", "Total Hours Paid", "Total Wages Paid",
+                 "Billing Period End Date"])))
+    pay = load_paycheck(_to_xlsx(pd.DataFrame(
+        [("214942", "Yeromenko, Lilia Vera", "8/28/2026", 6800.0, 6800.0)],
+        columns=["Employee Number", "Employee Name", "Pay Date", "Gross Wages",
+                 "Total Earnings"])))
+    d = reconcile(ats, pay, period=(2026, 8)).detail
+    # Merged into one row under the Bullhorn id; no paid-not-billed residual.
+    assert (d["category"] == config.CAT_PAID_NOT_BILLED).sum() == 0
+    assert (d["id"] == "214942").sum() == 0
+    row = d[d["id"] == "71644"].iloc[0]
+    assert row["category"] == config.CAT_MATCHED
+    assert "214942" in str(row["name_link"])
+
+
+def test_ambiguous_name_is_not_linked():
+    """Two different billed-only people sharing a name must NOT be merged — an
+    ambiguous match is left split rather than guessed."""
+    from reconciler import load_ats, load_paycheck, reconcile
+
+    ats = load_ats(_to_xlsx(pd.DataFrame(
+        [("W2 Hourly", 71644, "Smith, John", "C", 40, 6800, dt.datetime(2026, 8, 23)),
+         ("W2 Hourly", 71645, "Smith, John", "C", 40, 5000, dt.datetime(2026, 8, 23))],
+        columns=["Employee Type", "Candidate ID", "Candidate Name",
+                 "Client Company Name", "Total Hours Paid", "Total Wages Paid",
+                 "Billing Period End Date"])))
+    pay = load_paycheck(_to_xlsx(pd.DataFrame(
+        [("214942", "Smith, John", "8/28/2026", 6800.0, 6800.0)],
+        columns=["Employee Number", "Employee Name", "Pay Date", "Gross Wages",
+                 "Total Earnings"])))
+    d = reconcile(ats, pay, period=(2026, 8)).detail
+    # Ambiguous -> nothing merged: both billed rows stay, the paid row stays.
+    assert (d["id"] == "214942").sum() == 1
+    assert (d["category"] == config.CAT_PAID_NOT_BILLED).sum() == 1
+
+
 def test_accounting_negative_parsing():
     from reconciler.normalize import _to_amount
 

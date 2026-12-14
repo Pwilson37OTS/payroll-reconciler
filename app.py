@@ -647,9 +647,12 @@ def _run_pull(ctx: dict) -> None:
         try:
             overrides = dict(st.secrets.get("entity_overrides", {}) or {})
             with st.spinner("Querying Snowflake…"):
+                # OTS people on the 'Weekly' PayCycle are anchored weekly (with the
+                # bi-weekly pay delay) even inside the bi-weekly OTS pull.
+                sched_overrides = snowflake_bullhorn.fetch_schedule_overrides(runner=sf_runner)
                 ats, sf_prov = snowflake_bullhorn.fetch_ats(
                     entity, year, month, schedule, conn_params={}, runner=sf_runner,
-                    overrides=overrides)
+                    overrides=overrides, schedule_overrides=sched_overrides)
                 fresh = snowflake_bullhorn.mirror_freshness(conn_params={}, runner=sf_runner)
                 # Authoritative routing for the combined multi-company register:
                 # each person's entity comes from their Bullhorn Branch.
@@ -658,7 +661,7 @@ def _run_pull(ctx: dict) -> None:
             with st.spinner("Reading payroll from SharePoint folder…"):
                 pay, pay_prov = sharepoint_payroll.fetch_payroll(
                     entity, schedule, pay_root, compare_amount=ctx["compare_amount"],
-                    entity_map=entity_map)
+                    entity_map=entity_map, schedule_overrides=sched_overrides)
             # Corp-Corp cost from a C2C export (optional file in the folder).
             c2c_records, c2c_prov = qbo_c2c.fetch_c2c(entity, pay_root)
             c2c_paid, c2c_names, c2c_lines, unmapped = {}, {}, {}, []

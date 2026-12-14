@@ -78,12 +78,20 @@ def _read_any(source: "str | IO[bytes]", sheet_name: object = 0) -> pd.DataFrame
     return pd.read_excel(source, sheet_name=sheet_name, dtype=object)
 
 
-def _add_ats_period(out: pd.DataFrame, schedule: str) -> pd.DataFrame:
-    """Tag each ATS row with its period-end anchor and accounting month."""
+def _add_ats_period(
+    out: pd.DataFrame, schedule: str, schedule_overrides: dict | None = None
+) -> pd.DataFrame:
+    """Tag each ATS row with its period-end anchor and accounting month.
+
+    ``schedule_overrides`` maps a candidate id -> a per-person schedule (e.g. an
+    OTS 'Weekly' person inside the bi-weekly OTS pull), applied per row.
+    """
     out["billing_period_end"] = out["billing_period_end"].map(periods.to_ts)
-    res = out["billing_period_end"].map(
-        lambda d: periods.ats_anchor_period(d, schedule)
-    )
+    ov = schedule_overrides or {}
+    res = [
+        periods.ats_anchor_period(d, ov.get(str(cid), schedule))
+        for d, cid in zip(out["billing_period_end"], out["candidate_id"])
+    ]
     out["week_ending"] = [r[0] for r in res]      # weekly billing week (display)
     out["period_end"] = [r[1] for r in res]        # pay period it rolls up to
     out["acct_year"] = [r[2][0] for r in res]
@@ -95,16 +103,18 @@ def load_ats(
     source: "str | IO[bytes]",
     sheet_name: object = 0,
     schedule: str = periods.SCHEDULE_WEEKLY,
+    schedule_overrides: dict | None = None,
 ) -> pd.DataFrame:
     """Load the Bullhorn 'ATS Hours' export (a file) into a normalized frame.
 
     Thin wrapper over :func:`normalize_ats_frame` that first reads the file.
     """
-    return normalize_ats_frame(_read_any(source, sheet_name), schedule)
+    return normalize_ats_frame(_read_any(source, sheet_name), schedule, schedule_overrides)
 
 
 def normalize_ats_frame(
-    raw: pd.DataFrame, schedule: str = periods.SCHEDULE_WEEKLY
+    raw: pd.DataFrame, schedule: str = periods.SCHEDULE_WEEKLY,
+    schedule_overrides: dict | None = None,
 ) -> pd.DataFrame:
     """Normalize a raw ATS DataFrame (from a file OR a Snowflake query).
 
@@ -147,7 +157,7 @@ def normalize_ats_frame(
     )
 
     out = out[out["candidate_id"].notna()].reset_index(drop=True)
-    return _add_ats_period(out, schedule)
+    return _add_ats_period(out, schedule, schedule_overrides)
 
 
 # --- Paycheck ----------------------------------------------------------------
@@ -242,6 +252,7 @@ def load_paycheck(
     sheet_name: object = 0,
     compare_amount: str = config.DEFAULT_COMPARE_AMOUNT,
     schedule: str = periods.SCHEDULE_WEEKLY,
+    schedule_overrides: dict | None = None,
 ) -> pd.DataFrame:
     """Load any supported payroll export into a normalized per-row frame.
 
@@ -249,13 +260,14 @@ def load_paycheck(
     (handling CSV, single-row headers, and the register's two-row header).
     """
     raw = _read_paycheck_raw(source, sheet_name)
-    return normalize_paycheck_frame(raw, compare_amount, schedule)
+    return normalize_paycheck_frame(raw, compare_amount, schedule, schedule_overrides)
 
 
 def normalize_paycheck_frame(
     raw: pd.DataFrame,
     compare_amount: str = config.DEFAULT_COMPARE_AMOUNT,
     schedule: str = periods.SCHEDULE_WEEKLY,
+    schedule_overrides: dict | None = None,
 ) -> pd.DataFrame:
     """Normalize a raw payroll DataFrame into a clean per-row frame.
 
@@ -357,7 +369,11 @@ def normalize_paycheck_frame(
 
     out = out[out["employee_number"].notna()].reset_index(drop=True)
 
-    res = out["pay_date"].map(lambda d: periods.pay_anchor_period(d, schedule))
+    ov = schedule_overrides or {}
+    res = [
+        periods.pay_anchor_period(d, ov.get(str(en), schedule))
+        for d, en in zip(out["pay_date"], out["employee_number"])
+    ]
     out["week_ending"] = [r[0] for r in res]
     out["period_end"] = [r[1] for r in res]
     out["acct_year"] = [r[2][0] for r in res]

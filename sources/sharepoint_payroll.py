@@ -131,6 +131,7 @@ def fetch_payroll(
     compare_amount: str = config.DEFAULT_COMPARE_AMOUNT,
     backend: str = "folder",
     entity_map: dict | None = None,
+    schedule_overrides: dict | None = None,
 ) -> tuple[pd.DataFrame, dict]:
     """Fetch and normalize the payroll side for one entity.
 
@@ -138,6 +139,8 @@ def fetch_payroll(
     by Bullhorn Branch, Legal Company as fallback). Falls back to legacy
     per-entity files when no combined register is present. Returns
     ``(normalized_frame, provenance)``; the engine filters to the target month.
+    ``schedule_overrides`` maps employee number -> a per-person pay schedule (OTS
+    'Weekly' people inside the bi-weekly OTS pull).
     """
     if backend != "folder":
         raise NotImplementedError(
@@ -148,7 +151,8 @@ def fetch_payroll(
     register = find_combined_register(root_dir)
     if register is not None:
         raw = normalize._read_paycheck_raw(register, REGISTER_SHEET)
-        frame = normalize.normalize_paycheck_frame(raw, compare_amount, schedule)
+        frame = normalize.normalize_paycheck_frame(
+            raw, compare_amount, schedule, schedule_overrides)
         routed = assign_entities(frame, entity_map)
         combined = frame[routed.eq(entity).fillna(False)].reset_index(drop=True)
         combined.attrs.update(frame.attrs)
@@ -178,7 +182,8 @@ def fetch_payroll(
 
     frames = []
     for f in files:
-        part = load_paycheck(f, compare_amount=compare_amount, schedule=schedule)
+        part = load_paycheck(f, compare_amount=compare_amount, schedule=schedule,
+                             schedule_overrides=schedule_overrides)
         part["_source_file"] = os.path.basename(f)
         frames.append(part)
 

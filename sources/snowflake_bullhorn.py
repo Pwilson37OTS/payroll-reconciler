@@ -58,6 +58,11 @@ ENTITY_BRANCH = {
 # Bullhorn is the lasting fix; until then this rule keeps them reconciling in CTS.
 CTS_WEEKLY_PAYCYCLE = "CTS-Weekly"
 
+# A few OTS people carry PayCycle 'Weekly': billed/paid weekly but on the same
+# ~2-week delay as the bi-weekly run (see periods.SCHEDULE_WEEKLY_DELAYED). They
+# stay in the OTS audit but must be anchored weekly, not bi-weekly.
+OTS_WEEKLY_PAYCYCLE = "Weekly"
+
 # Columns pulled, aliased to the ATS file's header spellings so the existing
 # normalizer resolves them unchanged. The amount is summed from the LEDGER
 # PayMasterTransaction."NetAmount" (joined through PayMaster to the wage charge),
@@ -182,18 +187,21 @@ def fetch_ats(
     conn_params: dict,
     runner: Callable[[str, dict], tuple[list, list]] = _default_runner,
     overrides: dict | None = None,
+    schedule_overrides: dict | None = None,
 ) -> tuple[pd.DataFrame, dict]:
     """Fetch and normalize the Bullhorn ATS side for one entity-month.
 
     Returns ``(normalized_frame, provenance)``. ``runner`` is injectable so the
     transform can be unit-tested without a live Snowflake connection.
     ``overrides`` maps candidate id -> the entity they really belong to (for
-    Bullhorn PayCycle mislabels).
+    Bullhorn PayCycle mislabels). ``schedule_overrides`` maps candidate id -> a
+    per-person pay schedule (e.g. an OTS 'Weekly' person inside the bi-weekly
+    OTS pull).
     """
     sql = build_query(entity, year, month, schedule, overrides)
     rows, cols = runner(sql, conn_params)
     raw = rows_to_ats_frame(rows, cols)
-    frame = normalize_ats_frame(raw, schedule)
+    frame = normalize_ats_frame(raw, schedule, schedule_overrides)
     applied = {c: e for c, e in (overrides or {}).items()}
     provenance = {
         "source": "snowflake:BULLHORN_MIRROR.PayableCharge+PayMasterTransaction(ledger)",
@@ -270,6 +278,35 @@ def fetch_candidate_entity_map(
         vv = str(v).strip()
         if vv in ENTITY_BRANCH:
             out[kk] = vv
+    return out
+
+
+def fetch_schedule_overrides(
+    runner: Callable[[str, dict], tuple[list, list]] = _default_runner,
+    lookback_days: int = 180,
+) -> dict[str, str]:
+    """Return ``{candidate_id: periods.SCHEDULE_WEEKLY_DELAYED}`` for OTS people on
+    the 'Weekly' PayCycle.
+
+    These are billed/paid WEEKLY but on the same ~2-week delay as the bi-weekly
+    cycle, so inside the bi-weekly OTS pull their rows must be anchored weekly
+    (see ``periods.SCHEDULE_WEEKLY_DELAYED``). Scoped to recent charges so it
+    reflects current pay cycles and stays cheap.
+    """
+    since = (dt.date.today() - dt.timedelta(days=lookback_days)).isoformat()
+    sql = (
+        'SELECT DISTINCT "Candidateid" '
+        'FROM BULLHORN_MIRROR.RAW."PayableCharge" '
+        f"WHERE \"Branch\" = 'OTS' AND \"PayCycle\" = '{OTS_WEEKLY_PAYCYCLE}' "
+        f"AND \"PeriodEndDate\" >= '{since}'"
+    )
+    rows, _ = runner(sql, {})
+    out: dict[str, str] = {}
+    for (cid,) in rows:
+        if cid is None:
+            continue
+        key = str(int(cid)) if isinstance(cid, float) else str(cid).strip()
+        out[key] = periods.SCHEDULE_WEEKLY_DELAYED
     return out
 
 

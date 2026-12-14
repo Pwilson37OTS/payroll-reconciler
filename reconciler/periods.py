@@ -36,6 +36,14 @@ DEFAULT_BIWEEKLY_ANCHOR = pd.Timestamp("2026-08-02")
 # Schedule identifiers used across the app.
 SCHEDULE_WEEKLY = "weekly"
 SCHEDULE_BIWEEKLY = "biweekly"
+# A few OTS people carry PayCycle 'Weekly': billed and paid WEEKLY, but their
+# check lands on the same ~2-week delay as the bi-weekly cycle — the Friday 12
+# days after the week-ending Sunday (vs 5 days for the standard CTS weekly run).
+# Their weekly billing still rolls into the OTS bi-weekly PERIODS for the
+# accounting month (so their months line up with the rest of OTS); only the
+# pay-date -> work-week mapping is weekly (pay - 12 days = that week's Sunday).
+SCHEDULE_WEEKLY_DELAYED = "weekly_delayed"
+WEEKLY_DELAYED_PAY_TO_SUNDAY_OFFSET_DAYS = 12
 
 
 def to_ts(value: object) -> pd.Timestamp:
@@ -135,7 +143,9 @@ def ats_anchor_period(
     sunday = week_ending_sunday(billing_end)
     if pd.isna(sunday):
         return (pd.NaT, pd.NaT, (pd.NA, pd.NA))
-    if schedule == SCHEDULE_BIWEEKLY:
+    # Weekly-delayed people are billed weekly but their weeks roll into the OTS
+    # bi-weekly periods for the accounting month, same as the bi-weekly people.
+    if schedule in (SCHEDULE_BIWEEKLY, SCHEDULE_WEEKLY_DELAYED):
         pend = biweekly_period_end(sunday, anchor)
         last_fri = pend - pd.Timedelta(days=2)
         return (sunday, pend, (int(last_fri.year), int(last_fri.month)))
@@ -161,5 +171,13 @@ def pay_anchor_period(
         last_fri = (t - pd.Timedelta(days=BIWEEKLY_PAY_TO_LAST_FRIDAY_DAYS)).normalize()
         pend = (t - pd.Timedelta(days=BIWEEKLY_PAY_TO_PERIOD_END_DAYS)).normalize()
         return (pend, pend, (int(last_fri.year), int(last_fri.month)))
+    if schedule == SCHEDULE_WEEKLY_DELAYED:
+        # Weekly pay on the bi-weekly delay: the check's work week is 12 days back;
+        # assign that week to the bi-weekly PERIOD it rolls into, so the month
+        # matches the billing side (which also uses the bi-weekly periods).
+        sunday = (t - pd.Timedelta(days=WEEKLY_DELAYED_PAY_TO_SUNDAY_OFFSET_DAYS)).normalize()
+        pend = biweekly_period_end(sunday, anchor)
+        last_fri = pend - pd.Timedelta(days=2)
+        return (sunday, pend, (int(last_fri.year), int(last_fri.month)))
     sunday = (t - pd.Timedelta(days=PAY_DATE_TO_SUNDAY_OFFSET_DAYS)).normalize()
     return (sunday, sunday, (int(sunday.year), int(sunday.month)))

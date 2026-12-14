@@ -278,6 +278,43 @@ def test_id_match_with_maiden_name_is_not_flagged():
     assert not any("collision" in w.lower() for w in res.warnings)
 
 
+def test_weekly_delayed_pay_anchor_uses_biweekly_month():
+    """An OTS 'Weekly' check maps to its work week (pay - 12) then to that week's
+    bi-weekly period's month — so it lines up with the bi-weekly billing side."""
+    from reconciler import periods as P
+    # pay 11/13 -> week ending 11/1 -> bi-weekly period 11/8 (last Fri 11/6) -> Nov
+    assert P.pay_anchor_period("11/13/2026", P.SCHEDULE_WEEKLY_DELAYED)[2] == (2026, 11)
+    # pay 11/6 -> week 10/25 -> period 10/25 (last Fri 10/23) -> Oct
+    assert P.pay_anchor_period("11/6/2026", P.SCHEDULE_WEEKLY_DELAYED)[2] == (2026, 10)
+    # Standard biweekly pay 11/13 would land in Oct (the bug this fixes).
+    assert P.pay_anchor_period("11/13/2026", P.SCHEDULE_BIWEEKLY)[2] == (2026, 10)
+
+
+def test_ots_weekly_person_reconciles_with_schedule_override():
+    """A weekly-paid OTS person (billed weekly, paid weekly on the bi-weekly delay)
+    reconciles clean when routed to the weekly-delayed schedule, even though the
+    OTS pull default is bi-weekly."""
+    from reconciler import load_ats, load_paycheck, reconcile, periods as P
+    sov = {"201524": P.SCHEDULE_WEEKLY_DELAYED}
+    ats = load_ats(_to_xlsx(pd.DataFrame(
+        [("W2 Hourly", 201524, "Nagireddy, Gari", "C", 40, 2800, dt.datetime(2026, 11, day))
+         for day in (1, 8, 15, 22)],
+        columns=["Employee Type", "Candidate ID", "Candidate Name",
+                 "Client Company Name", "Total Hours Paid", "Total Wages Paid",
+                 "Billing Period End Date"])),
+        schedule=P.SCHEDULE_BIWEEKLY, schedule_overrides=sov)
+    pay = load_paycheck(_to_xlsx(pd.DataFrame(
+        [("201524", "Nagireddy, Gari", pdte, 2800.0, 2800.0)
+         for pdte in ("11/13/2026", "11/20/2026", "11/27/2026", "12/4/2026")],
+        columns=["Employee Number", "Employee Name", "Pay Date", "Gross Wages",
+                 "Total Earnings"])),
+        schedule=P.SCHEDULE_BIWEEKLY, schedule_overrides=sov)
+    row = reconcile(ats, pay, period=(2026, 11)).detail
+    r = row[row["id"] == "201524"].iloc[0]
+    assert r["category"] == config.CAT_MATCHED
+    assert abs(r["ats_amount"] - 11200.0) < 0.01 and abs(r["difference"]) < 0.01
+
+
 def test_accounting_negative_parsing():
     from reconciler.normalize import _to_amount
 

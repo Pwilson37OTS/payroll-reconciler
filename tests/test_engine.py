@@ -278,6 +278,31 @@ def test_id_match_with_maiden_name_is_not_flagged():
     assert not any("collision" in w.lower() for w in res.warnings)
 
 
+def test_pto_variance_kept_on_total_earnings_basis():
+    """When Bullhorn bills the person's expense, the labor-only residual mixes PTO
+    with that expense. Keep the total-earnings difference so it equals the PTO and
+    the explainer can recognize it (regression: it reported the smaller 1500)."""
+    from reconciler import load_ats, load_paycheck, reconcile
+
+    # Billed = worked labor 4000 + expense 500 = 4500.
+    ats = load_ats(_to_xlsx(pd.DataFrame(
+        [("W2 Hourly", 777, "Test, Pat", "C", 40, 4500, dt.datetime(2026, 8, 23))],
+        columns=["Employee Type", "Candidate ID", "Candidate Name",
+                 "Client Company Name", "Total Hours Paid", "Total Wages Paid",
+                 "Billing Period End Date"])))
+    # Paid: gross wages 6000 (= 4000 worked + 2000 PTO), total earnings 6500
+    # (+500 expense). te - billed = 2000 = PTO; wages - billed = 1500 (muddled).
+    pay = load_paycheck(_to_xlsx(pd.DataFrame(
+        [("777", "Test, Pat", "8/28/2026", 6000.0, 6500.0, 2000.0)],
+        columns=["Employee Number", "Employee Name", "Pay Date", "Gross Wages",
+                 "Total Earnings", "PTO Dollars"])),
+        compare_amount="Total Earnings")
+    d = reconcile(ats, pay, period=(2026, 8), threshold=1.0).detail
+    r = d[d["id"] == "777"].iloc[0]
+    assert abs(r["difference"] - 2000.0) < 0.01   # the PTO, not the 1500 residual
+    assert abs(r["pt_PTO"] - 2000.0) < 0.01
+
+
 def test_weekly_delayed_pay_anchor_uses_biweekly_month():
     """An OTS 'Weekly' check maps to its work week (pay - 12) then to that week's
     bi-weekly period's month — so it lines up with the bi-weekly billing side."""

@@ -438,7 +438,24 @@ def reconcile(
         diff_alt = alt - merged["ats_amount"]
         has_payroll = (merged["pay_wages"].abs() + merged["pay_te"].abs()) > 0
         eligible = has_payroll & (~merged["is_corp_corp"]) & (~merged["_has_c2c"])
-        use_alt = eligible & (diff_alt.abs() < diff_primary.abs())
+        # Keep the primary (total-earnings) difference when it is cleanly explained
+        # by payroll-only pay types (PTO, holiday, sick, bonus) rather than swapping
+        # to the smaller labor-only residual: once Bullhorn bills the person's
+        # expenses, the labor-only residual mixes PTO with the billed expense and
+        # the explainer can no longer recognize an all-PTO week.
+        pt_cols_now = [c for c in merged.columns if c.startswith("pt_")]
+        if pt_cols_now:
+            pt_sum = merged[pt_cols_now].fillna(0.0).sum(axis=1)
+            primary_pt_explained = (
+                (diff_primary > 0)
+                & (pt_sum.abs() > 0.005)
+                & ((diff_primary - pt_sum).abs() < threshold)
+            )
+        else:
+            primary_pt_explained = pd.Series(False, index=merged.index)
+        use_alt = (
+            eligible & (diff_alt.abs() < diff_primary.abs()) & (~primary_pt_explained)
+        )
         merged.loc[use_alt, "difference"] = diff_alt[use_alt]
     merged["abs_difference"] = merged["difference"].abs()
 
